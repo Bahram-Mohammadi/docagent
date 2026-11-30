@@ -155,3 +155,37 @@ Template:
   - Note: the original PDF is not kept after rendering, because nothing reads it yet. Step 6 (parsing with Docling) needs it and will decide where originals are stored.
   - Note: a process killed mid-request can leave a folder in `<pages_dir>/.uploads/`. Nothing reads these folders, and a startup clean-up can remove them later.
   - Revisit (option 3) when renders regularly take longer than a client should wait, when several users upload at once, or before running more than one API worker. Add the request-body limit when the API is deployed behind a reverse proxy.
+
+## ADR-010: Docling for parsing PDFs, in a separate worker
+- Date: 2026-11-30
+- Context: rendering (ADR-008) gives page images, but text retrieval and citations need the text of each page with its structure (headings, paragraphs, tables, captions), in reading order, with a page number and a bounding box for every item. A time-boxed spike ran Docling on three documents (a 144-page PhD thesis and two conference papers of 19 and 8 pages) on a CPU-only machine, in a temporary environment outside the project. Findings:
+  - Quality: every results table checked was extracted exactly, including two-level headers and rows that wrap in the PDF, and each table was linked to its caption. Reading order, headings and the bibliography were correct. Running headers and page numbers were labelled as such and kept out of the body text. Every item had a page number and a bounding box, in PDF coordinates (points, origin at the bottom left).
+  - Problems: all equations were dropped (`formula-not-decoded`); contents pages, lists of figures and forms produced false tables (14 of the thesis's 29); a review copy's margin line numbers came out as 1,000 body-text items; hyphens in compound words split across lines were lost ("state-ofthe-art"). Text inside charts is not extracted.
+  - Speed: 2.6–3.6 s per page after the models are loaded, varying by about 20% between runs of the same file. Model loading took 7–12 s per process, on the first conversion (loading is lazy). The first download of the models took about 280 s.
+  - Memory: peak 2.3–2.5 GiB for the papers and 5.3 GiB for the thesis, so it grows with document size.
+  - Size: PyTorch from PyPI on Linux is the CUDA build (`2.15.0+cu132`): about 5.8 GB of packages, mostly GPU libraries that a CPU-only machine cannot use. The models add about 0.5 GB.
+  - Limitation of the spike: only academic documents were tested, not the reports DocAgent targets (annual reports, government publications).
+- Options:
+  1. pypdfium2's text extraction (already a dependency): fast and light, but returns plain text per page with no tables, headings or reading order. On the spike's pages, table rows came out as runs of numbers with the column structure lost.
+  2. PyMuPDF: good extraction, but AGPL-3.0, rejected for the same reason as in ADR-008.
+  3. Other open-source parsers, such as Marker or Unstructured: Marker's licence (GPL code, with restrictions on its model weights) conflicts with an MIT project. Unstructured is Apache-2.0 but was not measured; adopting it would need its own spike.
+  4. A cloud service, such as Azure Document Intelligence or Amazon Textract: strong table extraction, but a cost per page, a network dependency, and document content leaving Australia, which a deployment handling personal information must account for under APP 8 of the Privacy Act.
+  5. Docling (MIT), with its layout and table-structure models, running on CPU.
+- Decision: option 5, with these choices for how it runs:
+  - Parsing runs in a separate worker service, not in the API. The worker loads the models once at startup, processes one document at a time, and takes jobs that the API creates after an upload. How jobs are queued and tracked is decided in ADR-011.
+  - The worker uses PyTorch's CPU-only build, from PyTorch's own package index. GPU services (the retriever) will use CUDA builds in their own images.
+  - The models are downloaded when the worker image is built, so the worker starts without internet access and every container runs the same model version.
+  - The parser's output is cleaned before indexing: margin line numbers and other repeated margin text are removed, and tables are marked when they look like contents pages rather than data.
+- Consequences:
+  - Easier: structured output (headings, paragraphs, tables with captions) with exact table values, which is what retrieval and cited answers need.
+  - Easier: every item has a page number and a bounding box, so citations can point to a page and evidence boxes can be drawn.
+  - Easier: the API image stays small and its memory use stays predictable. A worker that runs out of memory does not take the API, or `/health`, down with it.
+  - Easier: an MIT parser keeps the project freely usable, and documents never leave the machine.
+  - Harder: parsing is no longer part of the upload request, so the API must report a document's state (uploaded, parsing, parsed, failed). That is the change ADR-009 said would come "when renders regularly take longer than a client should wait".
+  - Harder: the worker is the second Python service, which is ADR-003's condition for splitting into a uv workspace: the API must not install PyTorch, and the worker must install the CPU build. That split comes before the worker.
+  - Harder: the worker needs a large memory allowance (at least 8 GB for documents of a few hundred pages), and peak memory grows with page count. Before release, measure a document near `MAX_PAGES`, and either lower the limit for parsing or process long documents in page batches.
+  - Harder: equations are lost and text inside charts is not extracted. Charts are read later by the vision-language model from the page images. Docling's optional formula recognition can be measured if equations turn out to matter for the evaluation documents.
+  - Harder: bounding boxes use PDF coordinates, while page images use pixels with the origin at the top left. Drawing an evidence box needs a conversion (flip the vertical axis with the page height, then scale by DPI / 72), covered by its own tests.
+  - Harder: the worker image is large (PyTorch plus about 0.5 GB of models), and the models' licences must be checked on their model pages before a release, not only Docling's own MIT licence.
+  - Note: quality was measured on academic documents only. Report-style documents (financial tables across pages, dense statistical tables) are checked when the evaluation set is built.
+  - Revisit if quality on the evaluation documents is poor, if parsing is too slow for the expected volume (a GPU worker would be the first thing to try), or if the memory needed for long documents is too high.
