@@ -220,3 +220,31 @@ Template:
   - Harder: if a worker's claim expires while it is still working, two workers parse the same document. The claim token keeps the result correct, but the work is wasted.
   - Harder: rendering a very large PDF still happens during the upload request.
   - Revisit with a heartbeat (a short claim that the worker extends while it works) when crash recovery must be faster or documents get longer; with SQLAlchemy Core if the schema grows to many related tables with routine queries; and by moving rendering into the worker if large uploads take too long.
+
+## ADR-012: A uv workspace with one package per service
+- Date: 2026-12-01
+- Status: Accepted
+- Supersedes: ADR-003
+- Context: ADR-003 kept all Python code in one root package while the API was the only service, and named the trigger for revisiting that: the second service. The parsing worker (ADR-010) is that service. It needs Docling, PyTorch and about 0.5 GB of models, roughly 6 GB in total, while the API needs only light web libraries. With one root package, every image installs every dependency, so the API image would carry the worker's PyTorch. ADR-003 also listed a running cost: only `docagent_core` was installed, so five tool settings (pytest `pythonpath`, mypy `mypy_path`, ruff `src`, coverage `source` and Pyright `extraPaths`) had to point at `services/api`, with another entry needed for every new service.
+- Options:
+  1. Keep one root package: no restructuring, but the API image grows by several GB and the path settings keep multiplying.
+  2. A uv workspace whose root is also the `docagent-core` package: fewer files move, but the root `pyproject.toml` would hold the workspace definition, the shared library's dependencies and the repository's tool settings at once, so its dependency list would look like the whole project's.
+  3. A uv workspace with a root that defines only the workspace (a virtual root), and one member package per folder: `packages/docagent_core/`, `services/api/`, and later `services/worker/`.
+  4. Separate repositories, or separate lock files per service: complete isolation, but shared code would need publishing or copying, and versions could drift between services.
+- Decision: option 3.
+  - The root `pyproject.toml` defines the workspace members, the development tools (the `dev` group) and the settings for ruff, mypy, pytest, coverage and Pyright. It has no dependencies of its own.
+  - Each member has its own `pyproject.toml` listing only what it uses: `docagent-core` (settings, rendering, and later parsing models and database access), `docagent-api` (FastAPI, uvicorn, python-multipart, httpx, and `docagent-core`), and later `docagent-worker` (Docling, PyTorch's CPU build, and `docagent-core`).
+  - The library moves from `docagent_core/` to `packages/docagent_core/docagent_core/`. Import names do not change, so no code or tests change.
+  - One `uv.lock` covers the whole workspace, so a shared dependency has the same version in every service.
+  - Development installs every member, editable, with `uv sync --all-packages`. Every member is then an installed package, so the five path settings are removed.
+  - Each image installs only its own package and what it depends on, with `uv sync --frozen --no-dev --no-editable --package <name>`.
+- Consequences:
+  - Easier: each image contains only what its service uses. The API image does not grow when the worker adds PyTorch, which keeps builds, pulls and CI fast and leaves fewer packages to patch.
+  - Easier: tools find every package because it is installed, so adding a service no longer means editing five settings.
+  - Easier: each `pyproject.toml` documents exactly what its service depends on, so an unexpected dependency shows up in review.
+  - Easier: one lock file keeps shared dependencies at the same version everywhere, which a set of separate lock files would not guarantee.
+  - Harder: more files to maintain (one `pyproject.toml` per member), and a dependency must be added to the right member (`uv add --package <name> ...`), not to the root.
+  - Harder: each Dockerfile must copy the root `pyproject.toml`, `uv.lock` and the `pyproject.toml` of every member its package depends on, because uv needs the whole workspace definition to resolve the lock file.
+  - Harder: one lock file means one resolved version of each package across the workspace. The worker will use PyTorch's CPU build, and the future GPU retriever needs a CUDA build from a different package index. uv can record both only if they are declared as conflicting, and one environment can never contain both, so the development environment would install one or the other. Decide when the retriever is added: declare the conflict, or give the retriever its own workspace and lock file.
+  - Harder: development uses `uv sync --all-packages`; a plain `uv sync` installs only the root, which has no packages. `make setup`, CI and the README are updated to match.
+  - Revisit if the PyTorch conflict cannot be handled within one workspace, or if a service needs a dependency version the others cannot use.
