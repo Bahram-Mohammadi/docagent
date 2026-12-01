@@ -173,9 +173,8 @@ CI runs both layers on every pull request: the `check` job runs `make lint`, `ma
 ## Project structure
 
 ```text
+packages/docagent_core/   shared library: settings, schemas, clients, document ingestion
 services/                 one folder per container (api, retriever, mcp_tools, sandbox, ui)
-docagent_core/            shared library: settings, schemas, clients
-docagent_core/ingestion/  PDF page rendering; parsing and chunking will follow
 training/                 LoRA fine-tuning of the chart reader
 eval/                     benchmarks, metrics, ablations
 scripts/                  developer and CI scripts (smoke test)
@@ -190,6 +189,7 @@ docs/                     architecture, design decisions, evaluation report
 - Branch names: `feat/...`, `fix/...`, `docs/...`, `chore/...`.
 - Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
 - Design decisions are recorded in [docs/decisions.md](docs/decisions.md).
+- The repository is a uv workspace (ADR-012): each package and service has its own `pyproject.toml`. Add a dependency to the package that uses it, for example `uv add --package docagent-api <name>`, never to the root.
 
 ## Roadmap
 
