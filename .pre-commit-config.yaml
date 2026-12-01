@@ -22,7 +22,7 @@ repos:
     rev: v2.4.0
     hooks:
       - id: mypy
-        files: ^(docagent_core|services/api)/
+        files: ^(packages/docagent_core|services/api)/
         additional_dependencies: ["pydantic>=2.7", "pydantic-settings>=2.3", "fastapi>=0.159.1"]
 
   - repo: https://github.com/gitleaks/gitleaks

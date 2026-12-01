@@ -16,7 +16,7 @@ help:  ## Show available commands
 # --- Development ------------------------------------------------------------
 
 setup:  ## Install dependencies and git hooks
-	uv sync
+	uv sync --all-packages
 	uv run pre-commit install
 
 lint:  ## Check code style

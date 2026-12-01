@@ -14,19 +14,21 @@ ENV UV_COMPILE_BYTECODE=1 \
 
 WORKDIR /app
 
-# Install dependencies before copying source code, so code changes
-# don't invalidate this cached layer.
+# Install third-party dependencies before copying any source code, so code
+# changes don't invalidate this cached layer. uv needs the workspace definition,
+# the lock file and every member's pyproject.toml to read the workspace.
 COPY pyproject.toml uv.lock ./
+COPY packages/docagent_core/pyproject.toml packages/docagent_core/
+COPY services/api/pyproject.toml services/api/
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --no-install-project
+    uv sync --frozen --no-dev --no-install-workspace --package docagent-api
 
-# Install the shared package itself. It is non-editable, so the runtime stage
-# only needs /app/.venv, not the source tree.
-# README.md is required by the build (pyproject: readme = "README.md").
-COPY README.md ./
-COPY docagent_core/ docagent_core/
+# Install the workspace packages the API needs (docagent-api and docagent-core),
+# non-editable, so the runtime stage only needs /app/.venv, not the source tree.
+COPY packages/docagent_core/ packages/docagent_core/
+COPY services/api/ services/api/
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --no-editable
+    uv sync --frozen --no-dev --no-editable --package docagent-api
 
 # ---------- Runtime stage: only what is needed to run the API ----------
 # Must use the same base image as the builder: the venv's python is a link
@@ -50,11 +52,6 @@ WORKDIR /app
 # absolute paths). Files stay owned by root: the app can read its code but
 # cannot modify it if the process is compromised.
 COPY --from=builder /app/.venv /app/.venv
-
-# The API code is not packaged yet (see ADR-003), so it is copied directly.
-# Uvicorn adds the working directory (/app) to the import path, which makes
-# `docagent_api` importable.
-COPY services/api/docagent_api/ docagent_api/
 
 # The only writable location for the app: rendered pages (mounted as a volume
 # in Compose). Code under /app stays root-owned and read-only to the app.
