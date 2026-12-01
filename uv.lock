@@ -2,6 +2,21 @@ version = 1
 revision = 5
 requires-python = "==3.12.*"
 
+[manifest]
+members = [
+    "docagent-api",
+    "docagent-core",
+]
+
+[manifest.dependency-groups]
+dev = [
+    { name = "mypy", specifier = ">=1.11" },
+    { name = "pre-commit", specifier = ">=3.8" },
+    { name = "pytest", specifier = ">=8.3" },
+    { name = "pytest-cov", specifier = ">=5.0" },
+    { name = "ruff", specifier = ">=0.6" },
+]
+
 [[package]]
 name = "annotated-doc"
 version = "0.0.5"
@@ -147,48 +162,45 @@ wheels = [
 ]
 
 [[package]]
-name = "docagent"
+name = "docagent-api"
 version = "0.0.1"
-source = { editable = "." }
+source = { editable = "services/api" }
 dependencies = [
+    { name = "docagent-core" },
     { name = "fastapi" },
     { name = "httpx" },
-    { name = "pillow" },
     { name = "pydantic" },
-    { name = "pydantic-settings" },
-    { name = "pypdfium2" },
     { name = "python-multipart" },
     { name = "uvicorn", extra = ["standard"] },
 ]
 
-[package.dev-dependencies]
-dev = [
-    { name = "mypy" },
-    { name = "pre-commit" },
-    { name = "pytest" },
-    { name = "pytest-cov" },
-    { name = "ruff" },
-]
-
 [package.metadata]
 requires-dist = [
+    { name = "docagent-core", editable = "packages/docagent_core" },
     { name = "fastapi", specifier = ">=0.159.1" },
     { name = "httpx", specifier = ">=0.28.1" },
-    { name = "pillow", specifier = ">=13.0.0" },
     { name = "pydantic", specifier = ">=2.7" },
-    { name = "pydantic-settings", specifier = ">=2.3" },
-    { name = "pypdfium2", specifier = ">=5.14.0" },
     { name = "python-multipart", specifier = ">=0.0.33" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.54.0" },
 ]
 
-[package.metadata.requires-dev]
-dev = [
-    { name = "mypy", specifier = ">=1.11" },
-    { name = "pre-commit", specifier = ">=3.8" },
-    { name = "pytest", specifier = ">=8.3" },
-    { name = "pytest-cov", specifier = ">=5.0" },
-    { name = "ruff", specifier = ">=0.6" },
+[[package]]
+name = "docagent-core"
+version = "0.0.1"
+source = { editable = "packages/docagent_core" }
+dependencies = [
+    { name = "pillow" },
+    { name = "pydantic" },
+    { name = "pydantic-settings" },
+    { name = "pypdfium2" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "pillow", specifier = ">=13.0.0" },
+    { name = "pydantic", specifier = ">=2.7" },
+    { name = "pydantic-settings", specifier = ">=2.3" },
+    { name = "pypdfium2", specifier = ">=5.14.0" },
 ]
 
 [[package]]

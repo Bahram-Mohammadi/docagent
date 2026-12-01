@@ -1,0 +1,19 @@
+[project]
+name = "docagent-core"
+version = "0.0.1"
+description = "Shared library for DocAgent: settings and document ingestion"
+license = { text = "MIT" }
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "pillow>=13.0.0",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "pypdfium2>=5.14.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["docagent_core"]
