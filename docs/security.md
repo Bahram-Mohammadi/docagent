@@ -26,6 +26,7 @@ Last reviewed: 2026-12-02
 | Supply chain | Every Python dependency is pinned in `uv.lock`, and images install with `--frozen`. CI fails if the lock file is out of date. | ADR-001 |
 | Supply chain | The PostgreSQL image is pinned by digest. | `docker-compose.yml` |
 | Licences | Dependencies are chosen to avoid licences that conflict with MIT (AGPL rejected). | ADR-008, ADR-010 |
+| Database | Connections from other containers must authenticate with `scram-sha-256`. Connections from inside the PostgreSQL container (Unix socket and its own loopback address) are trusted by the image's defaults, which requires `docker exec` access, already root-equivalent on the host. Checked by connecting from a separate container without a password, which is refused. | `pg_hba.conf` (official image defaults) |
 
 ## Open risks
 
@@ -46,6 +47,7 @@ Last reviewed: 2026-12-02
 | S-13 | Uploaded documents and rendered pages are kept indefinitely, with no way to delete them. | Retention of personal information beyond need (Australian Privacy Principle 11) | Local development only | A delete endpoint, retention rules, and documented data handling | Before real documents |
 | S-14 | Data volumes are not encrypted by DocAgent. | Disclosure if the disk is stolen | Host-level disk encryption, if enabled | Rely on encrypted storage provided by the platform in deployment, and document it | Deployment |
 | S-15 | Answering will use a hosted model through OpenRouter (planned). Document content would leave Australia, and retrieved documents could carry prompt-injection instructions. | Cross-border disclosure (APP 8); manipulated answers | Not yet implemented | Public documents only with hosted models; injection defences and evaluation (planned differentiator) | Steps 9 and 12 |
+| S-16 | PostgreSQL trusts connections from inside its own container (socket and loopback). | Anyone with `docker exec` access connects as the superuser without a password | `docker exec` access already equals root on the host | For deployment, initialise with `POSTGRES_INITDB_ARGS="--auth-local=scram-sha-256 --auth-host=scram-sha-256"`, or use a managed database | Before exposure |
 
 ## Conventions
 
