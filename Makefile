@@ -43,7 +43,7 @@ clean:  ## Remove caches
 docker-build:  ## Build the API Docker image
 	docker build -f services/api/Dockerfile -t $(IMAGE) .
 
-docker-run:  ## Run the API container alone (no Qdrant)
+docker-run:  ## Run the API container alone (no Qdrant or PostgreSQL)
 	docker run --rm -d -p 127.0.0.1:8000:8000 --name $(CONTAINER) $(IMAGE)
 
 docker-stop:  ## Stop the API container
@@ -54,11 +54,11 @@ docker-stop:  ## Stop the API container
 up:  ## Build and start all services, wait until healthy
 	$(COMPOSE) up -d --build --wait
 
-down:  ## Stop all services (keeps Qdrant data)
+down:  ## Stop all services (keeps all data)
 	$(COMPOSE) down
 
-reset:  ## Stop all services and DELETE Qdrant data
-	@printf 'This deletes all Qdrant data. Type "yes" to continue: '; \
+reset:  ## Stop all services and DELETE all data (Qdrant, PostgreSQL, pages)
+	@printf 'This deletes ALL data: the Qdrant index, the PostgreSQL database and rendered pages. Type "yes" to continue: '; \
 	read answer; \
 	[ "$$answer" = "yes" ] || { echo "Aborted."; exit 1; }
 	$(COMPOSE) down -v
