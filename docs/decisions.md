@@ -155,3 +155,97 @@ Template:
   - Note: the original PDF is not kept after rendering, because nothing reads it yet. Step 6 (parsing with Docling) needs it and will decide where originals are stored.
   - Note: a process killed mid-request can leave a folder in `<pages_dir>/.uploads/`. Nothing reads these folders, and a startup clean-up can remove them later.
   - Revisit (option 3) when renders regularly take longer than a client should wait, when several users upload at once, or before running more than one API worker. Add the request-body limit when the API is deployed behind a reverse proxy.
+
+## ADR-010: Docling for parsing PDFs, in a separate worker
+- Date: 2026-11-30
+- Context: rendering (ADR-008) gives page images, but text retrieval and citations need the text of each page with its structure (headings, paragraphs, tables, captions), in reading order, with a page number and a bounding box for every item. A time-boxed spike ran Docling on three documents (a 144-page PhD thesis and two conference papers of 19 and 8 pages) on a CPU-only machine, in a temporary environment outside the project. Findings:
+  - Quality: every results table checked was extracted exactly, including two-level headers and rows that wrap in the PDF, and each table was linked to its caption. Reading order, headings and the bibliography were correct. Running headers and page numbers were labelled as such and kept out of the body text. Every item had a page number and a bounding box, in PDF coordinates (points, origin at the bottom left).
+  - Problems: all equations were dropped (`formula-not-decoded`); contents pages, lists of figures and forms produced false tables (14 of the thesis's 29); a review copy's margin line numbers came out as 1,000 body-text items; hyphens in compound words split across lines were lost ("state-ofthe-art"). Text inside charts is not extracted.
+  - Speed: 2.6–3.6 s per page after the models are loaded, varying by about 20% between runs of the same file. Model loading took 7–12 s per process, on the first conversion (loading is lazy). The first download of the models took about 280 s.
+  - Memory: peak 2.3–2.5 GiB for the papers and 5.3 GiB for the thesis, so it grows with document size.
+  - Size: PyTorch from PyPI on Linux is the CUDA build (`2.15.0+cu132`): about 5.8 GB of packages, mostly GPU libraries that a CPU-only machine cannot use. The models add about 0.5 GB.
+  - Limitation of the spike: only academic documents were tested, not the reports DocAgent targets (annual reports, government publications).
+- Options:
+  1. pypdfium2's text extraction (already a dependency): fast and light, but returns plain text per page with no tables, headings or reading order. On the spike's pages, table rows came out as runs of numbers with the column structure lost.
+  2. PyMuPDF: good extraction, but AGPL-3.0, rejected for the same reason as in ADR-008.
+  3. Other open-source parsers, such as Marker or Unstructured: Marker's licence (GPL code, with restrictions on its model weights) conflicts with an MIT project. Unstructured is Apache-2.0 but was not measured; adopting it would need its own spike.
+  4. A cloud service, such as Azure Document Intelligence or Amazon Textract: strong table extraction, but a cost per page, a network dependency, and document content leaving Australia, which a deployment handling personal information must account for under APP 8 of the Privacy Act.
+  5. Docling (MIT), with its layout and table-structure models, running on CPU.
+- Decision: option 5, with these choices for how it runs:
+  - Parsing runs in a separate worker service, not in the API. The worker loads the models once at startup, processes one document at a time, and takes jobs that the API creates after an upload. How jobs are queued and tracked is decided in ADR-011.
+  - The worker uses PyTorch's CPU-only build, from PyTorch's own package index. GPU services (the retriever) will use CUDA builds in their own images.
+  - The models are downloaded when the worker image is built, so the worker starts without internet access and every container runs the same model version.
+  - The parser's output is cleaned before indexing: margin line numbers and other repeated margin text are removed, and tables are marked when they look like contents pages rather than data.
+- Consequences:
+  - Easier: structured output (headings, paragraphs, tables with captions) with exact table values, which is what retrieval and cited answers need.
+  - Easier: every item has a page number and a bounding box, so citations can point to a page and evidence boxes can be drawn.
+  - Easier: the API image stays small and its memory use stays predictable. A worker that runs out of memory does not take the API, or `/health`, down with it.
+  - Easier: an MIT parser keeps the project freely usable, and documents never leave the machine.
+  - Harder: parsing is no longer part of the upload request, so the API must report a document's state (uploaded, parsing, parsed, failed). That is the change ADR-009 said would come "when renders regularly take longer than a client should wait".
+  - Harder: the worker is the second Python service, which is ADR-003's condition for splitting into a uv workspace: the API must not install PyTorch, and the worker must install the CPU build. That split comes before the worker.
+  - Harder: the worker needs a large memory allowance (at least 8 GB for documents of a few hundred pages), and peak memory grows with page count. Before release, measure a document near `MAX_PAGES`, and either lower the limit for parsing or process long documents in page batches.
+  - Harder: equations are lost and text inside charts is not extracted. Charts are read later by the vision-language model from the page images. Docling's optional formula recognition can be measured if equations turn out to matter for the evaluation documents.
+  - Harder: bounding boxes use PDF coordinates, while page images use pixels with the origin at the top left. Drawing an evidence box needs a conversion (flip the vertical axis with the page height, then scale by DPI / 72), covered by its own tests.
+  - Harder: the worker image is large (PyTorch plus about 0.5 GB of models), and the models' licences must be checked on their model pages before a release, not only Docling's own MIT licence.
+  - Note: quality was measured on academic documents only. Report-style documents (financial tables across pages, dense statistical tables) are checked when the evaluation set is built.
+  - Revisit if quality on the evaluation documents is poor, if parsing is too slow for the expected volume (a GPU worker would be the first thing to try), or if the memory needed for long documents is too high.
+
+## ADR-011: PostgreSQL for document state and the parsing queue
+- Date: 2026-12-01
+- Context: ADR-010 moves parsing into a separate worker, because it takes minutes and several GiB of memory per document. The API and the worker are separate processes in separate containers, so they need a shared, durable record of every document: its state (waiting, being parsed, parsed, failed), how many times parsing has been tried and why it last failed, the original filename (which exists only in the upload request and is needed later for display), and when it was uploaded and last changed. The record must survive a restart of the whole stack. Both processes change it, sometimes at the same moment, and the worker must be able to ask "which document is next?". The render manifest from ADR-008 cannot serve this purpose: separate processes cannot safely read, change and write the same file, finding the next document would mean opening every manifest, and the manifest's job is to mark a finished render. The design also has to handle a worker that crashes partway through a document, and a document that makes parsing fail every time.
+- Options:
+  1. An in-memory queue inside the API: the worker is a separate process and cannot see it, and every waiting job is lost on restart.
+  2. Job files on the shared volume, claimed by renaming: no new service, but it only works while both containers share one disk, and retries, crash recovery and status queries would all be written by hand. Document state would still need a store of its own.
+  3. Redis with a task library (for example RQ, arq or Celery): widely used, with retries built in, but it adds two new components and still leaves document state without a durable home, because Redis needs extra configuration to keep data across restarts.
+  4. A PostgreSQL table that holds each document's state and serves as the queue: one new service for both needs, durable by default, and the standard `FOR UPDATE SKIP LOCKED` pattern lets workers claim jobs safely.
+- Decision: option 4.
+  - States: `pending`, `parsing`, `parsed` and `failed`. Allowed transitions: a new upload starts as `pending`; a worker moves it to `parsing`; parsing ends in `parsed`, or goes back to `pending` after a retryable error or an expired claim, or ends in `failed` after a permanent error or when the attempt limit is reached; `failed` goes back to `pending` only by a deliberate retry, which resets the attempt count; `parsed` goes back to `pending` only by a deliberate re-parse. Any other transition is a bug and is refused.
+  - Rendering stays in the upload request (ADR-009), so a file that cannot be opened as a PDF is rejected with `422` and never reaches the queue. A new upload returns `202 Accepted` with a `Location` header and the document's current status. A repeat upload of the same file returns `200` with that document's current status. Clients poll `GET /documents/{doc_id}` until the status is `parsed` or `failed`.
+  - Claiming: one atomic `UPDATE … RETURNING` statement selects the oldest claimable document with `FOR UPDATE SKIP LOCKED`, sets it to `parsing`, increases its attempt count, and stores a deadline (`claimed_until`) and a random claim token. A document is claimable when it is `pending`, or when it is `parsing` and its deadline has passed, so the worker that looks for work also recovers documents left behind by a crashed worker. The database transaction lasts only for the claim, never for the whole parse.
+  - The claim lasts long enough for the document's size: a fixed margin plus a time per page well above the measured 2.6–3.6 s. When parsing finishes, the worker saves the result only if the row still carries its claim token; otherwise its claim expired, another worker has taken the document, and the result is discarded.
+  - Errors are classified: transient errors (for example the process being stopped) return the document to `pending` while attempts remain; errors that will recur on the same file mark it `failed` immediately. The error message is stored with the document.
+  - Schema changes are Alembic migrations, written as plain SQL and run by a one-off `migrate` service in Compose before the API and the worker start.
+  - Runtime access uses psycopg 3 with plain SQL and a connection pool, with rows mapped into Pydantic models. Alembic's dependency on SQLAlchemy is used for migrations only.
+  - The connection is configured by one setting, `DATABASE_URL`, typed as `SecretStr`. In Compose the password comes from `.env`. PostgreSQL runs from a pinned image version, with its data in a named volume (ADR-005) and its port bound to `127.0.0.1`.
+  - Tests that depend on database behaviour (claiming, expiry, the token check, and two connections claiming at the same moment) run against a real PostgreSQL started with testcontainers. They are marked `postgres`; locally they are skipped with a clear message when Docker is unavailable, and in CI a skip is a failure. The state-transition rules and the lease calculation are tested without a database.
+- Consequences:
+  - Easier: one durable store answers both "what happened to this document?" and "what should the worker do next?". Waiting work survives restarts, and the API can report every document's state.
+  - Easier: claiming is safe with any number of workers, and a crashed worker's document is retried automatically, with no separate clean-up process.
+  - Easier: bad files are still rejected immediately at upload, so the worker only receives documents that open.
+  - Easier: the important queries are visible SQL that can be read alongside PostgreSQL's documentation and checked directly with `psql`.
+  - Harder: a new service to run, configure and secure, with migrations, a password and a volume. The smoke test and CI must start it too.
+  - Harder: the upload contract changes from `201` to `202` for new documents. There are no clients yet, but the change is listed in the changelog.
+  - Harder: SQL lives in Python strings, so mistakes surface in tests rather than in type checks. The real-PostgreSQL tests exist for this reason, and Alembic cannot generate migrations automatically without SQLAlchemy models, so each migration is written by hand.
+  - Harder: a claim sized by page count means a crashed worker's document waits until its deadline passes, which can be most of an hour for a document near `MAX_PAGES`.
+  - Harder: if a worker's claim expires while it is still working, two workers parse the same document. The claim token keeps the result correct, but the work is wasted.
+  - Harder: rendering a very large PDF still happens during the upload request.
+  - Revisit with a heartbeat (a short claim that the worker extends while it works) when crash recovery must be faster or documents get longer; with SQLAlchemy Core if the schema grows to many related tables with routine queries; and by moving rendering into the worker if large uploads take too long.
+
+## ADR-012: A uv workspace with one package per service
+- Date: 2026-12-01
+- Status: Accepted
+- Supersedes: ADR-003
+- Context: ADR-003 kept all Python code in one root package while the API was the only service, and named the trigger for revisiting that: the second service. The parsing worker (ADR-010) is that service. It needs Docling, PyTorch and about 0.5 GB of models, roughly 6 GB in total, while the API needs only light web libraries. With one root package, every image installs every dependency, so the API image would carry the worker's PyTorch. ADR-003 also listed a running cost: only `docagent_core` was installed, so five tool settings (pytest `pythonpath`, mypy `mypy_path`, ruff `src`, coverage `source` and Pyright `extraPaths`) had to point at `services/api`, with another entry needed for every new service.
+- Options:
+  1. Keep one root package: no restructuring, but the API image grows by several GB and the path settings keep multiplying.
+  2. A uv workspace whose root is also the `docagent-core` package: fewer files move, but the root `pyproject.toml` would hold the workspace definition, the shared library's dependencies and the repository's tool settings at once, so its dependency list would look like the whole project's.
+  3. A uv workspace with a root that defines only the workspace (a virtual root), and one member package per folder: `packages/docagent_core/`, `services/api/`, and later `services/worker/`.
+  4. Separate repositories, or separate lock files per service: complete isolation, but shared code would need publishing or copying, and versions could drift between services.
+- Decision: option 3.
+  - The root `pyproject.toml` defines the workspace members, the development tools (the `dev` group) and the settings for ruff, mypy, pytest, coverage and Pyright. It has no dependencies of its own.
+  - Each member has its own `pyproject.toml` listing only what it uses: `docagent-core` (settings, rendering, and later parsing models and database access), `docagent-api` (FastAPI, uvicorn, python-multipart, httpx, and `docagent-core`), and later `docagent-worker` (Docling, PyTorch's CPU build, and `docagent-core`).
+  - The library moves from `docagent_core/` to `packages/docagent_core/docagent_core/`. Import names do not change, so no code or tests change.
+  - One `uv.lock` covers the whole workspace, so a shared dependency has the same version in every service.
+  - Development installs every member, editable, with `uv sync --all-packages`. Every member is then an installed package, so pytest's `pythonpath` and Pyright's `extraPaths` are removed, and coverage keeps listing package names. Two settings still name each member: ruff's `known-first-party` (ruff classifies imports by name, not by what is installed) and mypy's `files` (mypy checks source folders, not installed copies).
+  - Each image installs only its own package and what it depends on, with `uv sync --frozen --no-dev --no-editable --package <name>`.
+- Consequences:
+  - Easier: each image contains only what its service uses. The API image does not grow when the worker adds PyTorch, which keeps builds, pulls and CI fast and leaves fewer packages to patch.
+  - Easier: tools find every package because it is installed. Adding a service means two lines in the root `pyproject.toml` (its name for ruff, its folder for mypy) plus one workspace member, instead of five path settings.
+  - Easier: each `pyproject.toml` documents exactly what its service depends on, so an unexpected dependency shows up in review.
+  - Easier: one lock file keeps shared dependencies at the same version everywhere, which a set of separate lock files would not guarantee.
+  - Harder: more files to maintain (one `pyproject.toml` per member), and a dependency must be added to the right member (`uv add --package <name> ...`), not to the root.
+  - Harder: each Dockerfile copies the root `pyproject.toml`, `uv.lock` and every workspace member's `pyproject.toml` before installing, because uv reads the whole workspace definition. It installs third-party dependencies with `--no-install-workspace` first, so code changes do not invalidate that layer, then the members it needs.
+  - Harder: one lock file means one resolved version of each package across the workspace. The worker will use PyTorch's CPU build, and the future GPU retriever needs a CUDA build from a different package index. uv can record both only if they are declared as conflicting, and one environment can never contain both, so the development environment would install one or the other. Decide when the retriever is added: declare the conflict, or give the retriever its own workspace and lock file.
+  - Harder: development uses `uv sync --all-packages`; a plain `uv sync` installs only the root, which has no packages. `make setup`, CI and the README are updated to match.
+  - Harder: path-based filters elsewhere must follow the layout. Pre-commit's mypy hook filtered on the old `docagent_core/` path and silently stopped checking the moved package until its pattern was updated. Workspace members are listed explicitly (not with a `services/*` glob), so placeholder folders without a `pyproject.toml` are not treated as members.
+  - Revisit if the PyTorch conflict cannot be handled within one workspace, or if a service needs a dependency version the others cannot use.

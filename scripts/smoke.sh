@@ -6,6 +6,9 @@
 # data. Stop the development stack first (make down): both publish the same ports.
 set -euo pipefail
 
+# A throwaway password for this run's database: random, never stored (see docs/security.md).
+export POSTGRES_PASSWORD="$(openssl rand -hex 32)"
+
 PROJECT="docagent-smoke"
 API="http://127.0.0.1:8000"
 WAIT_TIMEOUT=120 # seconds to wait for health checks

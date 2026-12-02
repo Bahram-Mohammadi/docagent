@@ -33,3 +33,4 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - `httpx` is now a runtime dependency (previously development-only), because the API uses it for readiness checks.
 - CI now runs the same Make targets as local development (`make lint`, `make typecheck`, `make test`), fails if `uv.lock` is out of date (`uv sync --locked`), and reads the Python version from `.python-version`.
 - CI jobs time out after 10 minutes, and runs on `main` are no longer cancelled when a newer commit arrives (only pull request runs are).
+- The repository is now a uv workspace with one package per service (ADR-012): the shared library moved to `packages/docagent_core/`, and the API is the `docagent-api` package. Each Docker image installs only its own package and what it depends on. Development installs everything with `uv sync --all-packages` (`make setup` does this).
